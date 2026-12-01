@@ -26,11 +26,9 @@ Everything below is PowerShell except the gate, which is Python 3 and runs the s
    Without a gallery release, the module installs from a clone of this repository or from the GitHub release page.
 6. Tag the commit `<name>@<version>` and push the tag.
 
-7. Refresh the kits catalog. The release is not finished until this pull request is open. After the tag is pushed and the registry upload is done (or queued), run this in a new folder, so the kit checkouts are fresh:
+7. Refresh the kits catalog. The release is not finished until this pull request is open. After the tag is pushed and the registry upload is done (or queued), clone the site repository that builds kits.uppercut-labs.com into a new folder, so the kit checkouts are fresh, and run this from its root:
 
    ```sh
-   git clone https://github.com/uppercut-labs/uppercut-labs-com.git
-   cd uppercut-labs-com
    npm ci
    git switch -c kits-catalog-<name>-<version>
    node --import tsx scripts/refresh-kits-catalog.ts --kits ../kits
