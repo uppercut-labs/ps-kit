@@ -1,6 +1,6 @@
 # ps-kit
 
-Small, focused PowerShell modules from Uppercut Labs. Every module is at version 1.0.0 and is released as a git tag `<name>@1.0.0` in this repository. Each module installs on its own.
+Small, focused PowerShell modules from Uppercut Labs. Every module started at version 1.0.0 and is released as a git tag `<name>@<version>` in this repository. Each module installs on its own.
 
 The modules run on Windows PowerShell 5.1 and PowerShell 7, and on macOS and Linux where PowerShell 7 is installed. Every package README has a "What runs where" table that says which parts are PowerShell, which (if any) are not, and on which system. Commands in these READMEs are PowerShell; on macOS and Linux start `pwsh` first instead of pasting them into Bash.
 
@@ -10,7 +10,7 @@ The modules run on Windows PowerShell 5.1 and PowerShell 7, and on macOS and Lin
 | [`ReleaseArtifact`](packages/release-artifact) | Builds a release archive from a staged folder: checks that the Git tree is clean, writes `release.json` and `SHA256SUMS`, zips with forward-slash entry names and a `.sha256` sidecar, and smoke-tests the finished archive by unpacking it |
 | [`DownloadVerified`](packages/download-verified) | Downloads a file over HTTPS only if its pinned SHA-256 matches, extracts a zip without letting an entry escape the destination, installs named files from it, and writes a receipt |
 | [`OwnedTask`](packages/owned-task) | Registers a Windows scheduled task for a program you own, as the logged-on user, a built-in service account or a PSCredential (never a plain-text password), refuses to replace a task that belongs to someone else, and reads the task back to confirm it. Windows only |
-| [`NoActivate`](packages/no-activate) | Starts a Windows program so its first window never takes keyboard focus, keeps its windows on one display without activating them, and can run it on a private desktop that is never shown. Windows only |
+| [`NoActivate`](packages/no-activate) | Starts a Windows program so its first window never takes keyboard focus, keeps its windows on one display without activating them, and can run it on a private desktop that is never shown. It can mute every audio session of the program's process tree, and a private-desktop run ends the whole tree. Windows only |
 | [`ProcessTreeMemory`](packages/process-tree-memory) | Private memory and working set summed over a Windows process and all of its descendants, with an optional budget and ceiling check. Windows only |
 | [`ForegroundSampler`](packages/foreground-sampler) | Samples the Windows foreground window and writes a JSON line per change; with `-App`, reports whether an app's window came to the front. Windows only |
 | [`RunAsUserShortcut`](packages/run-as-user-shortcut) | Runs a script in the owner's normal shell, outside a packaged app's redirected profile, through a headless console shortcut, and returns its result file. Windows only |

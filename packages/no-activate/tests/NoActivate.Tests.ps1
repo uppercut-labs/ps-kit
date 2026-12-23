@@ -14,6 +14,7 @@ BeforeAll {
             WorkingDirectory = $WorkingDirectory
             CreationFlags    = $CreationFlags
             Show             = $Show
+            Mute             = $Mute
             Environment      = @{
                 ShowWhen  = $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN
                 Raised    = $env:SDL_WINDOW_ACTIVATE_WHEN_RAISED
@@ -25,7 +26,22 @@ BeforeAll {
         if ($global:NaLaunchThrows) { throw 'launch failed' }
         $PID
     }
-    Mock -ModuleName NoActivate Start-NoActDesktopProcess { $global:NaDesktopRuns.Add([pscustomobject]@{ Executable = $Executable; CommandLine = $CommandLine; WorkingDirectory = $WorkingDirectory; Desktop = $Desktop; TimeoutMilliseconds = $TimeoutMilliseconds }); 'exit 0 pid 77' }
+    Mock -ModuleName NoActivate Start-NoActDesktopProcess {
+        $global:NaDesktopRuns.Add([pscustomobject]@{
+            Executable          = $Executable
+            CommandLine         = $CommandLine
+            WorkingDirectory    = $WorkingDirectory
+            Desktop             = $Desktop
+            TimeoutMilliseconds = $TimeoutMilliseconds
+            ErrorMode           = $ErrorMode
+            Mute                = $Mute
+            Driver              = $env:SDL_AUDIO_DRIVER
+            DiskFile            = $env:SDL_AUDIO_DISK_OUTPUT_FILE
+        })
+        if ($global:NaLaunchThrows) { throw 'launch failed' }
+        'exit 0 pid 77'
+    }
+    Mock -ModuleName NoActivate Get-NoActAudioSessionList { $global:NaSessions }
     Mock -ModuleName NoActivate Get-NoActWindowList { $global:NaWindows }
     Mock -ModuleName NoActivate Set-NoActWindowPosition {}
     Mock -ModuleName NoActivate Get-NoActForegroundProcessId { 4242 }
@@ -33,7 +49,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Variable -Name NaLaunches, NaLaunchThrows, NaDesktopRuns, NaWindows, NaSleeps, NaExitAfter, NaProcess -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name NaLaunches, NaLaunchThrows, NaDesktopRuns, NaSessions, NaWindows, NaSleeps, NaExitAfter, NaProcess -Scope Global -ErrorAction SilentlyContinue
     Remove-Module NoActivate -ErrorAction SilentlyContinue
 }
 
@@ -158,6 +174,13 @@ Describe 'Start-NoActivate' {
         $global:NaLaunches[0].Environment.Driver | Should -BeNullOrEmpty
     }
 
+    It 'starts the audio session watcher only under -Mute' {
+        $null = Start-NoActivate -Executable $exe -Mute
+        $null = Start-NoActivate -Executable $exe
+        $global:NaLaunches[0].Mute | Should -BeTrue
+        $global:NaLaunches[1].Mute | Should -BeFalse
+    }
+
     It 'does not override an audio setting the caller made' {
         $env:SDL_AUDIO_DRIVER = 'dummy'
         $null = Start-NoActivate -Executable $exe -Mute
@@ -180,7 +203,10 @@ Describe 'Start-NoActivate' {
 Describe 'Invoke-OnPrivateDesktop' {
     BeforeEach {
         $global:NaDesktopRuns = New-Object System.Collections.Generic.List[object]
+        $global:NaLaunchThrows = $false
         $exe = Join-Path (Join-Path $TestDrive 'app') 'example.exe'
+        $env:SDL_AUDIO_DRIVER = $null
+        $env:SDL_AUDIO_DISK_OUTPUT_FILE = $null
     }
 
     It 'runs the program on a named desktop and returns the run summary' {
@@ -198,6 +224,41 @@ Describe 'Invoke-OnPrivateDesktop' {
         $null = Invoke-OnPrivateDesktop -Exe $exe
         $global:NaDesktopRuns[0].Desktop | Should -Be 'noactivate-private'
         $global:NaDesktopRuns[0].TimeoutMilliseconds | Should -Be 600000
+    }
+
+    It 'starts the program with error dialogs off by default' {
+        $null = Invoke-OnPrivateDesktop -Executable $exe
+        $global:NaDesktopRuns[0].ErrorMode | Should -Be 0x8003
+    }
+
+    It 'leaves the error mode to the caller under -AllowErrorDialogs' {
+        $null = Invoke-OnPrivateDesktop -Executable $exe -AllowErrorDialogs
+        $global:NaDesktopRuns[0].ErrorMode | Should -Be 0
+    }
+
+    It 'mutes the program''s audio sessions and points SDL audio at the null device under -Mute, for the run only' {
+        $null = Invoke-OnPrivateDesktop -Executable $exe -Mute
+        $run = $global:NaDesktopRuns[0]
+        $run.Mute | Should -BeTrue
+        $run.Driver | Should -Be 'disk'
+        $run.DiskFile | Should -Be 'NUL'
+        $env:SDL_AUDIO_DRIVER | Should -BeNullOrEmpty
+        $env:SDL_AUDIO_DISK_OUTPUT_FILE | Should -BeNullOrEmpty
+    }
+
+    It 'leaves audio alone without -Mute' {
+        $null = Invoke-OnPrivateDesktop -Executable $exe
+        $global:NaDesktopRuns[0].Mute | Should -BeFalse
+        $global:NaDesktopRuns[0].Driver | Should -BeNullOrEmpty
+    }
+
+    It 'does not override an audio setting the caller made, and restores the environment when the run throws' {
+        $env:SDL_AUDIO_DRIVER = 'dummy'
+        $global:NaLaunchThrows = $true
+        { Invoke-OnPrivateDesktop -Executable $exe -Mute } | Should -Throw '*launch failed*'
+        $global:NaDesktopRuns[0].Driver | Should -Be 'dummy'
+        $env:SDL_AUDIO_DRIVER | Should -Be 'dummy'
+        $env:SDL_AUDIO_DISK_OUTPUT_FILE | Should -BeNullOrEmpty
     }
 
     It 'rejects a desktop name with characters Windows would treat as a path' {
@@ -329,6 +390,25 @@ Describe 'Get-NoActWindow' {
     It 'returns nothing when the process has no visible window' {
         $global:NaWindows = @()
         @(Get-NoActWindow -ProcessId 5).Count | Should -Be 0
+    }
+}
+
+Describe 'Get-NoActAudioSession' {
+    It 'returns each session of the processes with its mute state' {
+        $global:NaSessions = @(
+            [pscustomobject]@{ ProcessId = 5; Muted = $true; State = 'Active'; Device = 'speakers' }
+            [pscustomobject]@{ ProcessId = 6; Muted = $false; State = 'Inactive'; Device = 'speakers' }
+        )
+        $sessions = @(Get-NoActAudioSession -ProcessId 5, 6)
+        $sessions.Count | Should -Be 2
+        $sessions[0].Muted | Should -BeTrue
+        $sessions[1].State | Should -Be 'Inactive'
+        Should -Invoke -ModuleName NoActivate Get-NoActAudioSessionList -Times 1 -Exactly -ParameterFilter { ($ProcessId -join ',') -eq '5,6' }
+    }
+
+    It 'returns nothing for a process without audio' {
+        $global:NaSessions = @()
+        @(Get-NoActAudioSession -ProcessId 5).Count | Should -Be 0
     }
 }
 
