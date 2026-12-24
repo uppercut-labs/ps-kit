@@ -1,5 +1,10 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 
+# The module only works on Windows, so its tests are skipped elsewhere.
+BeforeDiscovery {
+    $onWindows = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+}
+
 BeforeAll {
     Import-Module (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'ProcessTreeMemory') 'ProcessTreeMemory.psd1') -Force
 
@@ -34,7 +39,7 @@ AfterAll {
     Remove-Module ProcessTreeMemory -ErrorAction SilentlyContinue
 }
 
-Describe 'Get-ProcessTreeMemory' {
+Describe 'Get-ProcessTreeMemory' -Skip:(-not $onWindows) {
     BeforeEach {
         $global:PtmTable = $global:PtmProcesses
     }
