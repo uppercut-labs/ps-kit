@@ -1,5 +1,10 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 
+# The module only works on Windows, so its tests are skipped elsewhere.
+BeforeDiscovery {
+    $onWindows = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+}
+
 BeforeAll {
     Import-Module (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'RunAsUserShortcut') 'RunAsUserShortcut.psd1') -Force
 
@@ -19,7 +24,7 @@ AfterAll {
     Remove-Module RunAsUserShortcut -ErrorAction SilentlyContinue
 }
 
-Describe 'Invoke-InUserContext' {
+Describe 'Invoke-InUserContext' -Skip:(-not $onWindows) {
     BeforeEach {
         $global:RunAsLaunches = New-Object System.Collections.Generic.List[object]
         $global:RunAsWriteResult = $true
