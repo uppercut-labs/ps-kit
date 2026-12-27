@@ -1,154 +1,99 @@
 #!/usr/bin/env python3
-"""Release gate: block a push or publish when the repo, its history or a built package contains secrets or
-strings from a private denylist.
+"""Release gate: block a push or a release when the files, the git history or a packed file contains a secret or a
+string from a private word list. It runs uppercut-publish-scan and gitleaks. This file is the same in every kit.
 
-The denylist is never stored in this repository. Point to it with RELEASE_GATE_DENYLIST or --denylist.
-One case-insensitive regular expression per line; lines starting with # are ignored.
-Commit author and committer emails must be listed in RELEASE_GATE_ALLOWED_EMAILS (comma-separated).
+Usage, from the root of the repository:
+  python tools/release_gate.py                             # the files and the history
+  python tools/release_gate.py --artifact dist/pack.tgz    # and a file to be released; repeat it for more
 
-Usage:
-  python tools/release_gate.py                       # working tree + git history + commit metadata
-  python tools/release_gate.py --artifact dist/Module.0.1.0.nupkg
-Exit code 0 means clean; 1 means a hit; 2 means the gate could not run.
+It needs uv, git and gitleaks, and these environment variables:
+  RELEASE_GATE_DENYLIST         the word list, one regular expression on each line, kept outside the repository
+  RELEASE_GATE_ALLOWED_EMAILS   the addresses commits may use, separated by commas
+  GITLEAKS                      the gitleaks program, when it is not on PATH
+
+Exit code 0 means clean, and nothing else does. 1 means something was found or uv could not install
+publish-scan, 2 means the gate could not run.
 """
+
 from __future__ import annotations
 
 import argparse
-import io
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tarfile
-import zipfile
-from pathlib import Path
+from typing import IO
 
-TEXT_LIMIT = 2_000_000
-
-
-def load_patterns(path: str) -> list[re.Pattern]:
-    pats = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            pats.append(re.compile(line, re.I))
-    if not pats:
-        raise SystemExit("release gate: denylist is empty")
-    return pats
+# Pinned to a commit, so that a release is checked by code that was reviewed.
+PUBLISH_SCAN = (
+    "uppercut-publish-scan @ git+https://github.com/uppercut-labs/py-kit@e20d989d0469f2d7c4377b6755e931fd5db84096"
+    "#subdirectory=packages/uppercut-publish-scan"
+)
+PACKED = (".whl", ".zip", ".nupkg", ".tgz", ".tar.gz")
 
 
-def scan_text(label: str, text: str, pats: list[re.Pattern], hits: list[str]):
-    for n, line in enumerate(text.splitlines(), 1):
-        for p in pats:
-            m = p.search(line)
-            if m:
-                hits.append(f"{label}:{n}: matches denylist entry /{p.pattern}/ near {line.strip()[:120]!r}")
+class CannotRun(Exception):
+    """Something the gate needs is missing."""
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          check=True).stdout
+def rules(words: str | None, gitleaks: str | None) -> list[str]:
+    """The options that say what to look for."""
+    if not words:
+        raise CannotRun("set RELEASE_GATE_DENYLIST to the private word list")
+    emails = [email.strip() for email in os.environ.get("RELEASE_GATE_ALLOWED_EMAILS", "").split(",") if email.strip()]
+    if not emails:
+        raise CannotRun("set RELEASE_GATE_ALLOWED_EMAILS to the addresses commits may use")
+    return [f"--words={words}", f"--gitleaks={gitleaks or 'gitleaks'}", *(f"--commit-email={email}" for email in emails)]
 
 
-def scan_tree(pats, hits):
-    files = git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
-    for f in filter(None, files):
-        p = Path(f)
-        if not p.is_file() or p.stat().st_size > TEXT_LIMIT:
-            continue
-        data = p.read_bytes()
-        if b"\0" in data[:4096]:
-            continue
-        scan_text(f, data.decode("utf-8", "replace"), pats, hits)
-        scan_text(f"(path) {f}", f, pats, hits)
+def artifact_options(artifacts: list[str]) -> list[str]:
+    """A packed file must open as an archive. Any other file, such as a script, is read as it is."""
+    return [f"--{'archive' if name.lower().endswith(PACKED) else 'file'}={name}" for name in artifacts]
 
 
-def scan_history(pats, hits):
-    try:
-        meta = git("log", "--all", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x1e")
-    except subprocess.CalledProcessError:
-        return  # no commits yet
-    for rec in filter(None, meta.split("\x1e")):
-        parts = rec.strip("\n").split("\x00")
-        if len(parts) < 6:
-            continue
-        sha = parts[0][:10]
-        allowed = {e.strip().lower() for e in os.environ.get("RELEASE_GATE_ALLOWED_EMAILS", "").split(",") if e.strip()}
-        for email in (parts[2], parts[4]):
-            if email and email.lower() not in allowed:
-                hits.append(f"commit {sha}: author/committer email {email!r} is not in RELEASE_GATE_ALLOWED_EMAILS")
-        scan_text(f"commit {sha} metadata", "\n".join(parts[1:]), pats, hits)
-    patch = git("log", "--all", "-p", "--no-color", "--format=commit %H")
-    cur = "history"
-    buf: list[str] = []
-    for line in patch.splitlines():
-        if line.startswith("commit "):
-            if buf:
-                scan_text(cur, "\n".join(buf), pats, hits)
-            cur, buf = f"history {line[7:17]}", []
-        elif line.startswith("+") and not line.startswith("+++"):
-            buf.append(line[1:])
-    if buf:
-        scan_text(cur, "\n".join(buf), pats, hits)
+def publish_scan(options: list[str], stdout: IO[str] | int | None = None) -> subprocess.CompletedProcess[str]:
+    """Run publish-scan in the current folder."""
+    uvx = shutil.which("uvx")
+    if uvx is None:
+        raise CannotRun("uvx was not found; install uv")
+    # Its own variables could add a word list or allow an address without anyone seeing it here.
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("PUBLISH_SCAN_")}
+    # py-kit has paths longer than git on Windows writes by default. Added after any settings that are already there.
+    count = int(environment.get("GIT_CONFIG_COUNT") or 0)
+    environment |= {"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": "core.longpaths", f"GIT_CONFIG_VALUE_{count}": "true"}
+    command = [uvx, "--from", PUBLISH_SCAN, "publish-scan", *options]
+    return subprocess.run(command, env=environment, stdout=stdout, encoding="utf-8", check=False)
 
 
-def scan_artifact(path: Path, pats, hits):
-    def scan_member(name: str, data: bytes):
-        scan_text(f"{path.name}!(path)", name, pats, hits)
-        if len(data) > TEXT_LIMIT or b"\0" in data[:4096]:
-            return
-        scan_text(f"{path.name}!{name}", data.decode("utf-8", "replace"), pats, hits)
+def gitleaks_on_disk(gitleaks: str | None, stdout: IO[str] | int | None = None) -> subprocess.CompletedProcess[str]:
+    """Run gitleaks over everything in the current folder except what .gitleaks.toml leaves out.
 
-    if path.suffix in (".whl", ".zip", ".nupkg"):
-        with zipfile.ZipFile(path) as z:
-            for i in z.infolist():
-                if not i.is_dir():
-                    scan_member(i.filename, z.read(i))
-    elif path.name.endswith((".tgz", ".tar.gz")):
-        with tarfile.open(path, "r:gz") as t:
-            for m in t.getmembers():
-                if m.isfile():
-                    scan_member(m.name, t.extractfile(m).read())
-    else:
-        raise SystemExit(f"release gate: unsupported artifact {path}")
-
-
-def run_gitleaks(binary: str, hits):
-    for mode in (["git", "."], ["dir", "."]):
-        r = subprocess.run([binary, *mode, "--no-banner", "--redact", "--exit-code", "3"], capture_output=True, text=True)
-        if r.returncode == 3:
-            hits.append(f"gitleaks {mode[0]}: secrets found\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
-        elif r.returncode not in (0, 3):
-            raise SystemExit(f"release gate: gitleaks {mode[0]} failed: {r.stderr[-500:]}")
+    publish-scan gives gitleaks only the files git would publish. This also reads the ones git ignores, such as a build.
+    """
+    program = shutil.which(gitleaks or "gitleaks")
+    if program is None:
+        raise CannotRun("gitleaks was not found; put it on PATH or set GITLEAKS")
+    command = [program, "dir", ".", "--no-banner", "--no-color", "--redact", "--verbose"]
+    return subprocess.run(command, stdout=stdout, encoding="utf-8", errors="replace", check=False)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--denylist", default=os.environ.get("RELEASE_GATE_DENYLIST"))
-    ap.add_argument("--gitleaks", default=os.environ.get("GITLEAKS") or shutil.which("gitleaks"))
-    ap.add_argument("--artifact", action="append", default=[])
-    ap.add_argument("--no-history", action="store_true")
-    a = ap.parse_args()
-    if not a.denylist or not Path(a.denylist).is_file():
-        print("release gate: set RELEASE_GATE_DENYLIST to the private denylist file", file=sys.stderr)
+    """Run the gate and return its exit code."""
+    parser = argparse.ArgumentParser(description="Block a release that holds a secret or a private word.")
+    parser.add_argument("--denylist", default=os.environ.get("RELEASE_GATE_DENYLIST"), help="the private word list")
+    parser.add_argument("--gitleaks", default=os.environ.get("GITLEAKS"), help="the gitleaks program")
+    parser.add_argument("--artifact", action="append", default=[], help="a file to be released")
+    given = parser.parse_args()
+    try:
+        looked_for = rules(given.denylist, given.gitleaks)
+        on_disk = gitleaks_on_disk(given.gitleaks).returncode
+        code = publish_scan(["--tree=.", "--history", *artifact_options(given.artifact), *looked_for]).returncode
+    except CannotRun as error:
+        print(f"release gate: {error}", file=sys.stderr)
         return 2
-    if not a.gitleaks:
-        print("release gate: gitleaks not found; set GITLEAKS or put it on PATH", file=sys.stderr)
-        return 2
-    pats = load_patterns(a.denylist)
-    hits: list[str] = []
-    scan_tree(pats, hits)
-    if not a.no_history:
-        scan_history(pats, hits)
-    for art in a.artifact:
-        scan_artifact(Path(art), pats, hits)
-    run_gitleaks(a.gitleaks, hits)
-    if hits:
-        print(f"release gate: {len(hits)} problem(s)")
-        for h in hits[:200]:
-            print("  " + h)
-        return 1
+    if code or on_disk:
+        print(f"release gate: failed (exit codes: publish-scan {code}, gitleaks {on_disk})")
+        return code or 1
     print("release gate: clean")
     return 0
 
