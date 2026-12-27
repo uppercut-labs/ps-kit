@@ -26,7 +26,7 @@ from typing import IO
 
 # Pinned to a commit, so that a release is checked by code that was reviewed.
 PUBLISH_SCAN = (
-    "uppercut-publish-scan @ git+https://github.com/uppercut-labs/py-kit@e20d989d0469f2d7c4377b6755e931fd5db84096"
+    "uppercut-publish-scan @ git+https://github.com/uppercut-labs/py-kit@f860832bb5ec9b5b679fa7fb8a9c2028ff225de0"
     "#subdirectory=packages/uppercut-publish-scan"
 )
 PACKED = (".whl", ".zip", ".nupkg", ".tgz", ".tar.gz")
